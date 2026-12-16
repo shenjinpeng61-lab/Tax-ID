@@ -214,6 +214,10 @@
             <i data-lucide="sparkles" class="w-3.5 h-3.5"></i>
             一键清理完全重复
           </button>
+          <button type="button" id="bannerExportConflictsBtn" class="hidden inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white hover:bg-amber-100 border border-amber-300 text-amber-900 text-xs font-semibold transition-colors">
+            <i data-lucide="file-down" class="w-3.5 h-3.5"></i>
+            导出冲突 CSV
+          </button>
           <button type="button" id="openDedupModalBtn" class="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold shadow-xs transition-colors">
             <i data-lucide="git-merge" class="w-3.5 h-3.5"></i>
             去重与冲突裁定
@@ -262,7 +266,11 @@
             </button>
             <button type="button" id="exportLibCsvBtn" class="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-medium transition-colors">
               <i data-lucide="file-spreadsheet" class="w-3.5 h-3.5 text-emerald-600"></i>
-              导出 Excel(CSV)
+              导出全部 CSV
+            </button>
+            <button type="button" id="exportConflictsCsvBtn" class="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-amber-200 bg-amber-50 hover:bg-amber-100 text-amber-800 text-xs font-medium transition-colors">
+              <i data-lucide="file-down" class="w-3.5 h-3.5 text-amber-600"></i>
+              导出冲突 CSV
             </button>
             <button type="button" id="exportLibJsonBtn" class="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-medium transition-colors">
               <i data-lucide="download" class="w-3.5 h-3.5 text-blue-600"></i>
@@ -325,7 +333,11 @@
 
       <div class="px-5 py-3.5 border-t border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-2">
         <span id="dedupModalFooterInfo" class="text-xs text-slate-500"></span>
-        <div class="flex items-center gap-2">
+        <div class="flex flex-wrap items-center gap-2">
+          <button type="button" id="modalExportConflictsBtn" class="hidden inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 text-xs font-semibold transition-colors">
+            <i data-lucide="file-down" class="w-3.5 h-3.5"></i>
+            单独导出冲突 CSV
+          </button>
           <button type="button" id="resolveAllConflictsBtn" class="hidden px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold shadow-xs transition-colors">
             按当前选择批量确认全部冲突
           </button>
@@ -1242,6 +1254,7 @@
           if (conflicts > 0) msgs.push(`发现 ${conflicts} 组「同品名同材质」但税号/税率不一致的冲突，请确认最终标准`);
           document.getElementById('healthBannerDesc').textContent = msgs.join('；') + '。';
           quickCleanBtn.classList.toggle('hidden', dupExtra === 0);
+          document.getElementById('bannerExportConflictsBtn').classList.toggle('hidden', conflicts === 0);
         } else {
           banner.classList.add('hidden');
         }
@@ -1358,6 +1371,7 @@
           `;
           footerInfo.textContent = `当前库内共 ${records.length} 条记录，全部唯一且无冲突`;
           resolveAllBtn.classList.add('hidden');
+          document.getElementById('modalExportConflictsBtn').classList.add('hidden');
           refreshIcons();
           return;
         }
@@ -1464,8 +1478,10 @@
             </div>
           `;
           resolveAllBtn.classList.remove('hidden');
+          document.getElementById('modalExportConflictsBtn').classList.remove('hidden');
         } else {
           resolveAllBtn.classList.add('hidden');
+          document.getElementById('modalExportConflictsBtn').classList.add('hidden');
         }
 
         body.innerHTML = html;
@@ -1689,6 +1705,38 @@
       function exportCsvRows(headers, rows, filename) {
         const csv = '\uFEFF' + [headers, ...rows].map((row) => row.map(csvEscape).join(',')).join('\r\n');
         triggerDownload(csv, filename, 'text/csv;charset=utf-8;');
+      }
+
+      function exportConflictsCsv() {
+        analyzeLibraryHealth();
+        if (libraryHealth.conflictGroups.length === 0) {
+          showToast('当前税号库中没有冲突记录可导出', 'info');
+          return;
+        }
+        const rows = [];
+        libraryHealth.conflictGroups.forEach((g, gIdx) => {
+          const groupLabel = `冲突组#${gIdx + 1}`;
+          g.variants.forEach((v) => {
+            v.records.forEach((r) => {
+              rows.push([
+                r.name,
+                r.material,
+                "'" + cleanHsCode(r.hsCode),
+                formatTaxRate(r.taxRate),
+                r.keywords || '',
+                r.notes || '',
+                groupLabel,
+                v.count
+              ]);
+            });
+          });
+        });
+        exportCsvRows(
+          ['品名', '材质', '税号', '税率', '关键词', '备注', '冲突组号', '该税号出现次数'],
+          rows,
+          `税号冲突清单_${new Date().toISOString().slice(0, 10)}.csv`
+        );
+        showToast(`已导出 ${libraryHealth.conflictGroups.length} 组冲突（共 ${rows.length} 条记录），修改后可直接重新导入`, 'success');
       }
 
       function parseCsvLine(line) {
@@ -1917,6 +1965,9 @@
         document.getElementById('openDedupModalBtn').addEventListener('click', openDedupModal);
         document.getElementById('toolbarDedupBtn').addEventListener('click', openDedupModal);
         document.getElementById('quickCleanDupsBtn').addEventListener('click', () => deduplicateExactRecords(false));
+        document.getElementById('bannerExportConflictsBtn').addEventListener('click', exportConflictsCsv);
+        document.getElementById('exportConflictsCsvBtn').addEventListener('click', exportConflictsCsv);
+        document.getElementById('modalExportConflictsBtn').addEventListener('click', exportConflictsCsv);
 
         // Dedup Modal events
         document.getElementById('closeDedupModalBtn').addEventListener('click', closeDedupModal);

@@ -338,6 +338,10 @@
             <i data-lucide="file-down" class="w-3.5 h-3.5"></i>
             单独导出冲突 CSV
           </button>
+          <button type="button" id="applyPrevStandardsBtn" class="hidden inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold shadow-xs transition-colors">
+            <i data-lucide="history" class="w-3.5 h-3.5"></i>
+            一键沿用上次标准
+          </button>
           <button type="button" id="resolveAllConflictsBtn" class="hidden px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold shadow-xs transition-colors">
             按当前选择批量确认全部冲突
           </button>
@@ -464,6 +468,7 @@
   <script>
     (function () {
       const STORAGE_KEY = 'customs_batch_hs_library_v2';
+      const RESOLUTION_HISTORY_KEY = 'customs_hs_resolution_history_v1';
 
       // 预置用户提供的 9 条真实归类样本，开箱即测
       const DEFAULT_RECORDS = [
@@ -583,6 +588,7 @@
       let parsedLibBatchRows = [];
       let libraryHealth = { exactDupGroups: [], exactDupExtraCount: 0, conflictGroups: [], conflictKeySet: new Set() };
       let conflictSelections = {}; // itemKey -> selected option signature ("hsCode||taxRate")
+      let resolutionHistory = {}; // itemKey -> { hsCode, taxRate, updatedAt, name, material }
 
       // Storage
       function loadRecords() {
@@ -599,6 +605,23 @@
       function saveRecords() {
         try {
           localStorage.setItem(STORAGE_KEY, JSON.stringify(records));
+        } catch (e) {}
+      }
+
+      function loadResolutionHistory() {
+        try {
+          const raw = localStorage.getItem(RESOLUTION_HISTORY_KEY);
+          if (raw) {
+            const parsed = JSON.parse(raw);
+            if (parsed && typeof parsed === 'object') return parsed;
+          }
+        } catch (e) {}
+        return {};
+      }
+
+      function saveResolutionHistory() {
+        try {
+          localStorage.setItem(RESOLUTION_HISTORY_KEY, JSON.stringify(resolutionHistory));
         } catch (e) {}
       }
 
@@ -789,6 +812,14 @@
 
         records = nextRecords;
         delete conflictSelections[itemKey];
+        resolutionHistory[itemKey] = {
+          hsCode: cleanHs,
+          taxRate: cleanRate || '0.00%',
+          updatedAt: new Date().toISOString().slice(0, 10),
+          name: baseRec.name,
+          material: baseRec.material
+        };
+        saveResolutionHistory();
         saveRecords();
         return true;
       }
@@ -1372,6 +1403,7 @@
           footerInfo.textContent = `当前库内共 ${records.length} 条记录，全部唯一且无冲突`;
           resolveAllBtn.classList.add('hidden');
           document.getElementById('modalExportConflictsBtn').classList.add('hidden');
+          document.getElementById('applyPrevStandardsBtn').classList.add('hidden');
           refreshIcons();
           return;
         }
@@ -1422,9 +1454,24 @@
               <div class="space-y-3">
                 ${conflictGroups
                   .map((g, gIdx) => {
-                    // Default selection is the most frequent variant (index 0)
-                    const currentChoice = conflictSelections[g.itemKey] || g.variants[0].vKey;
+                    const prevPref = resolutionHistory[g.itemKey];
+                    const prevVKey = prevPref ? cleanHsCode(prevPref.hsCode) + '||' + formatTaxRate(prevPref.taxRate) : null;
+                    const hasMatchingPrev = prevVKey && g.variants.some((v) => v.vKey === prevVKey);
+                    const defaultChoice = hasMatchingPrev ? prevVKey : g.variants[0].vKey;
+                    const currentChoice = conflictSelections[g.itemKey] || defaultChoice;
                     conflictSelections[g.itemKey] = currentChoice;
+
+                    const prevBannerHtml = prevPref
+                      ? `<div class="rounded-xl bg-indigo-50 border border-indigo-200 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+                           <span class="text-indigo-900 font-medium">
+                             <strong class="text-indigo-700">上次已确认标准：</strong>
+                             <span class="mono-code font-bold">${escapeHtml(prevPref.hsCode)}</span> · <span class="mono-code font-bold">${escapeHtml(prevPref.taxRate)}</span>
+                             <span class="text-indigo-600/80 ml-1">(${escapeHtml(prevPref.updatedAt || '历史记录')})</span>
+                           </span>
+                           ${hasMatchingPrev ? '<span class="text-[11px] text-indigo-700 font-semibold">已为你自动默认勾选</span>' : '<span class="text-[11px] text-amber-700">本次新入库税号与上次不同，请复核</span>'}
+                         </div>`
+                      : '';
+
                     return `
                       <div class="rounded-2xl border border-amber-200 bg-white p-4 space-y-3 shadow-xs" data-conflict-card="${escapeHtml(g.itemKey)}">
                         <div class="flex flex-wrap items-center justify-between gap-2">
@@ -1437,11 +1484,12 @@
                             确认以此为准
                           </button>
                         </div>
-
+                        ${prevBannerHtml}
                         <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
                           ${g.variants
                             .map((v) => {
                               const selected = currentChoice === v.vKey;
+                              const isPrevChoice = prevVKey === v.vKey;
                               const noteSample = v.records.map((r) => r.notes).filter(Boolean).join(' / ');
                               return `
                                 <label class="cursor-pointer rounded-xl border p-3 flex items-start gap-2.5 transition-all ${
@@ -1457,7 +1505,10 @@
                                   />
                                   <div class="min-w-0 flex-1">
                                     <div class="flex items-center justify-between gap-2">
-                                      <span class="mono-code text-sm font-bold text-slate-900">${escapeHtml(v.hsCode)}</span>
+                                      <div class="flex items-center gap-1.5">
+                                        <span class="mono-code text-sm font-bold text-slate-900">${escapeHtml(v.hsCode)}</span>
+                                        ${isPrevChoice ? '<span class="px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-700 text-[10px] font-bold">上次选用</span>' : ''}
+                                      </div>
                                       <span class="mono-code text-sm font-bold text-blue-700">${escapeHtml(v.taxRate)}</span>
                                     </div>
                                     <div class="flex items-center justify-between gap-2 mt-1 text-[11px] text-slate-500">
@@ -1477,11 +1528,20 @@
               </div>
             </div>
           `;
+          const prevMatchCount = conflictGroups.filter((g) => Boolean(resolutionHistory[g.itemKey])).length;
+          const prevBtn = document.getElementById('applyPrevStandardsBtn');
+          if (prevMatchCount > 0) {
+            prevBtn.textContent = `一键沿用上次标准 (${prevMatchCount} 组)`;
+            prevBtn.classList.remove('hidden');
+          } else {
+            prevBtn.classList.add('hidden');
+          }
           resolveAllBtn.classList.remove('hidden');
           document.getElementById('modalExportConflictsBtn').classList.remove('hidden');
         } else {
           resolveAllBtn.classList.add('hidden');
           document.getElementById('modalExportConflictsBtn').classList.add('hidden');
+          document.getElementById('applyPrevStandardsBtn').classList.add('hidden');
         }
 
         body.innerHTML = html;
@@ -1588,7 +1648,9 @@
           warnEl.classList.remove('hidden');
         } else {
           const existingDesc = matches.map((r) => `${r.hsCode}(${formatTaxRate(r.taxRate)})`).join('、');
-          warnEl.textContent = `注意：库内已有同品名同材质记录，原税号/税率为 ${existingDesc}。保存后将提示你确认最终标准。`;
+          const prevPref = resolutionHistory[key];
+          const prevHint = prevPref ? ` 你上次确认的标准为：${prevPref.hsCode} (${prevPref.taxRate})。` : '';
+          warnEl.textContent = `注意：库内已有同品名同材质记录，原税号/税率为 ${existingDesc}。${prevHint}保存后将提示你确认最终标准。`;
           warnEl.classList.remove('hidden');
         }
       }
@@ -1833,6 +1895,7 @@
       // ==================== INIT & LISTENERS ====================
       function init() {
         records = loadRecords();
+        resolutionHistory = loadResolutionHistory();
         document.getElementById('batchInputArea').value = DEMO_BATCH_INPUT;
 
         // Tabs
@@ -2003,6 +2066,21 @@
               showToast(`已确认为最终标准：${hs} (${rate})`, 'success');
             }
           }
+        });
+
+        document.getElementById('applyPrevStandardsBtn').addEventListener('click', () => {
+          const groups = [...libraryHealth.conflictGroups];
+          let resolved = 0;
+          groups.forEach((g) => {
+            const prev = resolutionHistory[g.itemKey];
+            if (prev && resolveConflictGroup(g.itemKey, prev.hsCode, prev.taxRate)) {
+              resolved++;
+            }
+          });
+          rowOverrides = {};
+          renderAll();
+          renderDedupModalContent();
+          showToast(`已一键沿用上次标准，解决 ${resolved} 组冲突`, 'success');
         });
 
         document.getElementById('resolveAllConflictsBtn').addEventListener('click', () => {
@@ -2201,11 +2279,12 @@
           sum.textContent = `共解析 ${parsedLibBatchRows.length} 行：预计新增 ${newCount} 条${dupCount > 0 ? ` · 自动跳过重复 ${dupCount} 条` : ''}${confCount > 0 ? ` · 含 ${confCount} 条税号冲突（入库后将引导确认）` : ''}`;
           list.innerHTML = tagged
             .map((r) => {
+              const prevPref = resolutionHistory[getItemKey(r.name, r.material)];
               const badge =
                 r.tag === 'dup'
                   ? '<span class="px-1.5 py-0.5 rounded bg-slate-200 text-slate-600 text-[10px]">跳过重复</span>'
                   : r.tag === 'conflict'
-                  ? '<span class="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[10px] font-semibold">税号冲突</span>'
+                  ? `<span class="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[10px] font-semibold">${prevPref ? `冲突(上次选 ${escapeHtml(prevPref.hsCode)})` : '税号冲突'}</span>`
                   : '<span class="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-700 text-[10px]">新增</span>';
               return `
                 <div class="flex items-center justify-between gap-2 py-1 border-b border-slate-200/60 last:border-0 ${r.tag === 'dup' ? 'opacity-50' : ''}">
